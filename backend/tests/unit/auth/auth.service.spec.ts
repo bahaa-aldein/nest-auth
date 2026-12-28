@@ -206,29 +206,35 @@ describe('AuthService', () => {
     });
 
     it('reads MongoDB only once for two calls', async () => {
-      let saved: PublicUser | null = null;
+      const entries = new Map<string, string>();
+      const profileKey = `user:v1:${stored.id}`;
+      const profile = {
+        id: stored.id,
+        email: stored.email,
+        name: stored.name,
+      };
 
-      // A cache that remembers: get returns what set received.
+      // A fake cache that stores values by key, as Redis does.
       cacheService.set.mockImplementation(
-        async (_key: string, value: string) => {
-          saved = JSON.parse(value) as PublicUser;
+        async (key: string, value: string) => {
+          entries.set(key, value);
         },
       );
-      cacheService.get.mockImplementation(async () => saved);
+      cacheService.get.mockImplementation(async (key: string) => {
+        const entry = entries.get(key);
+        return entry ? JSON.parse(entry) : null;
+      });
 
       const first = await service.getProfile(stored.id);
       const second = await service.getProfile(stored.id);
 
       expect(usersService.findById).toHaveBeenCalledTimes(1);
       expect(second).toEqual(first);
-      expect(second).toEqual({
-        id: stored.id,
-        email: stored.email,
-        name: stored.name,
-      });
+      expect(second).toEqual(profile);
+      expect(cacheService.get).toHaveBeenCalledWith(profileKey);
       expect(cacheService.set).toHaveBeenCalledWith(
-        `user:v1:${stored.id}`,
-        expect.any(String),
+        profileKey,
+        JSON.stringify(profile),
         300,
       );
     });
