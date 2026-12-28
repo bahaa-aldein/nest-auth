@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  Patch,
   Post,
   Res,
   UseGuards,
@@ -36,6 +37,7 @@ import {
 import { AuthService } from './auth.service.js';
 import { SignInDto } from './dto/sign-in.dto.js';
 import { SignUpDto } from './dto/sign-up.dto.js';
+import { UpdateProfileDto } from './dto/update-profile.dto.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 
 @ApiTags('auth')
@@ -101,5 +103,21 @@ export class AuthController {
   @Get('me')
   async getProfile(@CurrentUser('id') userId: string): Promise<PublicUser> {
     return this.authService.getProfile(userId);
+  }
+
+  @ApiCookieAuth('accessToken')
+  @ApiOperation({ summary: 'Change the signed-in user name' })
+  @ApiOkResponse({ type: PublicUserDto })
+  @ApiBadRequestResponse({ description: 'Invalid or unknown fields' })
+  @ApiUnauthorizedResponse({
+    description: 'Missing, invalid, or expired token',
+  })
+  @UseGuards(JwtAuthGuard)
+  @Patch('me')
+  async updateProfile(
+    @CurrentUser('id') userId: string,
+    @Body() dto: UpdateProfileDto,
+  ): Promise<PublicUser> {
+    return this.authService.updateProfile(userId, dto.name);
   }
 }

@@ -22,9 +22,9 @@ export async function createTestApp(
 ): Promise<TestApp> {
   const mongod = await MongoMemoryServer.create();
 
-  // A REDIS_URL in the shell must not leak into tests that do not ask for Redis.
-  if (options.redisUrl) process.env.REDIS_URL = options.redisUrl;
-  else delete process.env.REDIS_URL;
+  // A REDIS_URL from the shell or from .env must not leak into tests that do not ask for
+  // Redis. It is set to empty, not deleted, because .env fills every missing variable.
+  process.env.REDIS_URL = options.redisUrl ?? '';
 
   // AppModule reads process.env when it is first imported, so set the environment first.
   Object.assign(process.env, {

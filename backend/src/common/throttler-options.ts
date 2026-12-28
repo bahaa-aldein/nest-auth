@@ -27,7 +27,9 @@ function connectToRedis(url: string): ScriptRunner {
   const client = new Redis(url, FAIL_FAST_REDIS_OPTIONS);
   // Without a listener, ioredis prints every connection error to the console by itself.
   client.on('error', (error) => {
-    logger.warn(`Redis connection problem: ${error.message}`);
+    logger.warn(
+      `Redis connection problem: ${error.message || (error as NodeJS.ErrnoException).code}`,
+    );
   });
   return client;
 }
