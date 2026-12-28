@@ -36,7 +36,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | `JWT_SECRET_FILE` | no      |               | Path of a file that holds the signing secret, used in place of `JWT_SECRET`. Setting both stops the app at startup |
 | `JWT_EXPIRES_IN` | no       | `15m`         | Access token lifetime: a number with a unit, such as `900s`, `15m`, `1h` or `7d`. Anything else stops the app at startup |
 | `CORS_ORIGIN`    | yes      |               | The one browser origin allowed to call the API, with credentials. Use `http://localhost:5173` for the frontend dev server |
-| `REDIS_URL`      | no       |               | `redis://` or `rediss://` address. Keeps the rate-limit counters in Redis, so several API copies share them. Without it, each copy counts in its own memory. If Redis fails, the API counts in memory and logs an error |
+| `REDIS_URL`      | no       |               | `redis://` or `rediss://` address. Keeps the rate-limit counters in Redis, so several API copies share them, and caches `GET /auth/me`. Without it, each copy counts in its own memory and nothing is cached. If Redis fails, the API counts in memory, reads profiles from MongoDB and logs an error |
 
 **Secret files.** `docker inspect` shows every environment variable of a container, so in production keep the secret in a file instead, for example a Docker secret mounted at `/run/secrets/jwt_secret`, and set `JWT_SECRET_FILE` to its path. The content of the file is the secret. One line break at the end of the file is removed, and spaces are kept. The 32-character rule applies to the content. Error messages show the path of the file, never its content.
 
@@ -62,6 +62,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | POST   | `/auth/sign-in` | no     | `200` `{ id, email, name }` and sets the `accessToken` cookie, which expires with the token | `400`, `401` invalid credentials, `429` |
 | POST   | `/auth/sign-out`| no     | `204`, clears the cookie      |                                            |
 | GET    | `/auth/me`      | cookie | `200` `{ id, email, name }`   | `401` missing, invalid or expired token    |
+| PATCH  | `/auth/me`      | cookie | `200` `{ id, email, name }` with the new name | `400` validation, `401` |
 | GET    | `/health`       | no     | `200` `{ "status": "ok" }`    |                                            |
 | GET    | `/docs`         | no     | Swagger UI (OpenAPI JSON at `/docs-json`); disabled when `NODE_ENV=production` | |
 
@@ -70,7 +71,7 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 | Field      | Rule                                                                                  |
 | ---------- | ------------------------------------------------------------------------------------- |
 | `email`    | Valid email, max 254 characters. Trimmed and lowercased.                              |
-| `name`     | 3 to 100 characters. Trimmed. Sign-up only.                                           |
+| `name`     | 3 to 100 characters. Trimmed. Sign-up and profile update.                             |
 | `password` | 8 to 128 characters with at least one letter, one number and one special character. Sign-up only. |
 
 **Try it with curl** (single quotes keep the shell from expanding `!`):
@@ -86,6 +87,9 @@ curl -c cookies.txt -X POST http://localhost:3000/auth/sign-in \
   -d '{"email":"jane@example.com","password":"Passw0rd!"}'
 
 curl -b cookies.txt http://localhost:3000/auth/me
+curl -b cookies.txt -X PATCH http://localhost:3000/auth/me \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Jane Smith"}'
 curl -b cookies.txt -X POST http://localhost:3000/auth/sign-out
 ```
 
@@ -124,7 +128,7 @@ Mongoose waits up to 30 seconds for a database server, so a request that waits f
 ## Tests
 
 ```bash
-npm test            # unit tests: DTOs, env validation, auth service, cookie options, exception filter
+npm test            # unit tests: DTOs, env validation, auth service, profile cache, cookie options, exception filter
 npm run test:e2e    # users service against a real database, then the real AppModule: full auth flow, rate limiting, security headers, CORS, API docs
 ```
 
@@ -142,17 +146,17 @@ src/
   config/
     env.validation.ts        typed, validated environment
   auth/
-    auth.controller.ts       sign-up, sign-in, sign-out, me
-    auth.service.ts          hashing, credential check, token signing
+    auth.controller.ts       sign-up, sign-in, sign-out, me (read and rename)
+    auth.service.ts          hashing, credential check, token signing, profile caching
     auth-cookie.ts           cookie name and options (single definition)
     authenticated-user.ts    request user and JWT payload types
     jwt-auth.guard.ts        protects routes using the cookie
     password-policy.ts       password rule (single definition)
-    dto/                     SignUpDto, SignInDto
+    dto/                     SignUpDto, SignInDto, UpdateProfileDto
   users/
     schemas/user.schema.ts   Mongoose schema (unique email, hidden hash)
     users.service.ts         persistence and lookups
-  common/                    shared transforms, exception filter, CurrentUser decorator
+  common/                    Redis cache, transforms, exception filter, CurrentUser decorator
   health/                    GET /health
 tests/
   unit/                      unit specs, same folders as src/
@@ -167,4 +171,5 @@ tests/
 - Sign-out clears the cookie in the browser, but the JWT itself is stateless: a copy of it stays valid until it expires. Revoking tokens immediately would need a server-side deny list or session store.
 - Registering an already-used email returns `409`, which reveals that the address has an account. Closing that gap needs an email-verification flow.
 - There is no email verification or password reset.
+- `GET /auth/me` can be cached for up to 360 seconds. If Redis misses the delete after a name change, the old name shows until the entry expires.
 - Rate-limit counters are keyed by client IP. Express trusts one proxy (`trust proxy` is `1`), so the API must run behind exactly one reverse proxy, such as the nginx of the production stack, and must not be reachable directly: a client could write its own `X-Forwarded-For` header. Without `REDIS_URL`, each instance counts in its own memory, so with several instances the real limit is higher. With `REDIS_URL`, all instances share the counters. If Redis fails, each instance counts alone until Redis is back.
