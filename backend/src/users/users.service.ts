@@ -54,4 +54,15 @@ export class UsersService {
     const user = await this.userModel.findById(id);
     return user ? toPublicUser(user) : null;
   }
+
+  async updateName(id: string, name: string): Promise<PublicUser | null> {
+    if (!isObjectIdOrHexString(id)) return null;
+
+    const user = await this.userModel.findByIdAndUpdate(
+      id,
+      { name },
+      { returnDocument: 'after' },
+    );
+    return user ? toPublicUser(user) : null;
+  }
 }

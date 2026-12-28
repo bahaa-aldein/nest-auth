@@ -1,6 +1,7 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import argon2 from 'argon2';
+import { CacheService } from '../common/cache.service.js';
 import { UsersService } from '../users/users.service.js';
 import { PublicUser } from '../users/users.types.js';
 import type { JwtPayload } from './authenticated-user.js';
@@ -13,6 +14,10 @@ export interface SignInResult {
   expiresAt: Date;
 }
 
+const PROFILE_CACHE_TTL_SECONDS = 300;
+// Change the version when the cached shape changes, so old entries are not read.
+const profileCacheKey = (userId: string) => `user:v1:${userId}`;
+
 @Injectable()
 export class AuthService {
   // Verified for unknown emails too, so response time does not reveal which emails exist.
@@ -21,6 +26,7 @@ export class AuthService {
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
+    private readonly cache: CacheService,
   ) {}
 
   async signUp(dto: SignUpDto): Promise<PublicUser> {
@@ -52,8 +58,26 @@ export class AuthService {
   }
 
   async getProfile(userId: string): Promise<PublicUser> {
+    const cached = await this.cache.get<PublicUser>(profileCacheKey(userId));
+    if (cached !== null) return cached;
+
     const user = await this.usersService.findById(userId);
     if (!user) throw new UnauthorizedException('Not authenticated');
+
+    await this.cache.set(
+      profileCacheKey(userId),
+      JSON.stringify(user),
+      PROFILE_CACHE_TTL_SECONDS,
+    );
+    return user;
+  }
+
+  async updateProfile(userId: string, name: string): Promise<PublicUser> {
+    const user = await this.usersService.updateName(userId, name);
+    if (!user) throw new UnauthorizedException('Not authenticated');
+
+    // Delete after the write, so the next read loads the new name from MongoDB.
+    await this.cache.delete(profileCacheKey(userId));
     return user;
   }
 }

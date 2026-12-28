@@ -6,9 +6,10 @@ import argon2 from 'argon2';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { createValidationPipe } from '../../../src/app.setup.js';
-import { UsersService } from '../../../src/users/users.service.js';
 import { AuthController } from '../../../src/auth/auth.controller.js';
 import { AuthService } from '../../../src/auth/auth.service.js';
+import { CacheService } from '../../../src/common/cache.service.js';
+import { UsersService } from '../../../src/users/users.service.js';
 
 const PASSWORD = 'Correct#1234';
 
@@ -26,12 +27,22 @@ describe('Auth flow (mocked users)', () => {
     const usersService = {
       findByEmail: async (email: string) =>
         email === user.email ? user : null,
-      findById: async (id: string) => (id === user.id ? user : null),
+      // Public fields only, like the real findById.
+      findById: async (id: string) =>
+        id === user.id
+          ? { id: user.id, email: user.email, name: user.name }
+          : null,
       create: async (i: { email: string; name: string }) => ({
         id: 'new',
         email: i.email,
         name: i.name,
       }),
+    };
+    const cacheService = {
+      set: vi.fn(),
+      // An empty cache, so every request reads the fake users.
+      get: vi.fn().mockResolvedValue(null),
+      delete: vi.fn(),
     };
     const moduleRef = await Test.createTestingModule({
       imports: [
@@ -45,6 +56,7 @@ describe('Auth flow (mocked users)', () => {
         AuthService,
         { provide: UsersService, useValue: usersService },
         { provide: ConfigService, useValue: { get: () => 'test' } },
+        { provide: CacheService, useValue: cacheService },
       ],
     }).compile();
     app = moduleRef.createNestApplication();
@@ -89,7 +101,11 @@ describe('Auth flow (mocked users)', () => {
     expect(cookie).toContain('SameSite=Strict');
     expect(cookie).toMatch(/Max-Age=\d+/);
 
-    await request(server()).get('/auth/me').set('Cookie', cookie).expect(200);
+    const me = await request(server())
+      .get('/auth/me')
+      .set('Cookie', cookie)
+      .expect(200);
+    expect(me.body).toEqual({ id: user.id, email: user.email, name: 'Jane' });
   });
 
   it('blocks /me without a cookie', async () => {
