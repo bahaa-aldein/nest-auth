@@ -91,6 +91,70 @@ docker compose -f compose.yaml -f compose.production.yaml up -d --scale api=3
 3. Every later request sends the cookie (`credentials: 'include'`). On page load the app calls `GET /auth/me` to find out whether the user is still signed in.
 4. `POST /auth/sign-out` clears the cookie.
 
+## Profile cache
+
+### What it does
+
+`GET /auth/me` keeps the user's profile in Redis, so a repeated read does not query MongoDB. `PATCH /auth/me` changes the name and removes the cached copy.
+
+### How it works
+
+```mermaid
+flowchart TD
+    subgraph read["GET /auth/me"]
+        A["JwtAuthGuard gives the user id"] --> B{"user:v1:id in Redis?"}
+        B -->|"hit"| C["Return id, email, name"]
+        B -->|"miss, or Redis failed"| D["Read the user from MongoDB"]
+        D --> E["SET with a TTL of 300 to 360 s.<br/>If it fails, log and continue"]
+        E --> C
+    end
+    subgraph write["PATCH /auth/me"]
+        F["Validate the new name"] --> G["Update MongoDB"]
+        G --> H["DEL user:v1:id"]
+        H --> I["Return the updated user"]
+    end
+```
+
+The cache is optional. Without `REDIS_URL` there is no Redis client, and every read goes to MongoDB.
+
+### How to run it
+
+```bash
+docker compose up -d mongo
+docker run -d --name redis-lab -p 127.0.0.1:6379:6379 redis:8-alpine   # later: docker start redis-lab
+```
+
+Add `REDIS_URL=redis://localhost:6379` to `backend/.env`, then start the API:
+
+```bash
+cd backend
+npm run start:dev
+```
+
+To see every command that Redis receives, run this in a second terminal:
+
+```bash
+docker exec -it redis-lab redis-cli MONITOR
+```
+
+### Failure behavior
+
+Measured in the browser on a development machine, one request each.
+
+| I did this | I expected | What happened |
+| --- | --- | --- |
+| Stopped Redis | The request still succeeds | Success in 36 ms (48 ms with Redis up). The connection is closed, so the commands fail at once and MongoDB answers |
+| Paused Redis | The request still succeeds | Success after about 3 s. The connection stays open, so three commands in a row each wait for the 1 s timeout: the rate limiter, the cache read and the cache write |
+
+The browser shows `304` instead of `200` when it already holds the same answer.
+
+### Decisions
+
+- **Why this TTL:** 5 minutes, plus up to 60 random seconds. It is how long a wrong answer is accepted, and how long MongoDB is spared. The random part stops many keys from expiring at the same moment.
+- **Why delete on write:** two updates can reach the cache in a different order than MongoDB, which would keep the older name. A delete is safe in any order. One race is left: a read that started before an update can store the old name after the delete. The TTL limits it.
+- **Why the app degrades and does not return 500:** MongoDB holds the data, and Redis only makes reading faster. Losing Redis should not stop the app.
+- **Whether I would ship this cache at this scale:** No. The read is one document by `_id`: MongoDB reported under 1 ms, a Redis `GET` took about 0.03 ms, and there are no real users. So a hit saves less than 1 ms. In return there is more code, a 3 second delay when Redis hangs, and names that can be old. I would think again if the app grew and MongoDB got slow or loaded by this read. It was built to learn the pattern.
+
 ## Tests and checks
 
 ```bash
